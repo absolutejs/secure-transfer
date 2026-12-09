@@ -1,9 +1,9 @@
 {
   "name": "@absolutejs/secure-transfer",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Provider-neutral encrypted, record-oriented large-object transfer for AbsoluteJS.",
   "type": "module",
-  "license": "Apache-2.0",
+  "license": "BUSL-1.1",
   "author": "Alex Kahn",
   "repository": {
     "type": "git",
