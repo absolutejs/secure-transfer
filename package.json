@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/secure-transfer",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Provider-neutral encrypted, record-oriented large-object transfer for AbsoluteJS.",
   "type": "module",
   "license": "BUSL-1.1",
@@ -41,7 +41,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "rm -rf dist && bun build src/index.ts src/manifest.ts --outdir dist --root src --sourcemap --target=browser --external @absolutejs/manifest --external @sinclair/typebox && tsc --project tsconfig.build.json && absolute-manifest emit",
+    "build": "rm -rf dist && bun build src/index.ts src/manifest.ts --outdir dist --root src --sourcemap --target=browser --external @absolutejs/manifest --external typebox --external 'typebox/*' && tsc --project tsconfig.build.json && absolute-manifest emit",
     "check:package": "bun run format:check && bun run typecheck && bun run test && bun run build && bun run verify-package && absolute-changelog check",
     "format": "prettier --write \"./**/*.{ts,json,md}\"",
     "format:check": "prettier --check \"./**/*.{ts,json,md}\"",
@@ -52,11 +52,11 @@
     "prepublishOnly": "bun run check:package"
   },
   "dependencies": {
-    "@absolutejs/manifest": "^0.9.0",
-    "@sinclair/typebox": "^0.34.0"
+    "@absolutejs/manifest": "^0.10.0",
+    "typebox": "^1.4.8"
   },
   "devDependencies": {
-    "@absolutejs/changelog": "^0.6.0",
+    "@absolutejs/changelog": "^0.9.1",
     "@types/bun": "^1.3.14",
     "prettier": "^3.9.0",
     "typescript": "^5.9.0"
