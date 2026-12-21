@@ -27,6 +27,11 @@ import {
   type SecureTransferUploadMetadata,
   type SecureTransferUploadReceipt,
 } from "./types";
+import {
+  recordTransferFailure,
+  recordTransferSuccess,
+  watchTransferCalls,
+} from "./healthLog";
 
 const positiveInteger = (value: number): boolean =>
   Number.isSafeInteger(value) && value > 0;
@@ -158,8 +163,35 @@ const recordsFrom = async function* (
 };
 
 export const createSecureTransferClient = (
-  options: SecureTransferClientOptions,
+  unwatched: SecureTransferClientOptions,
 ): SecureTransferClient => {
+  // Dependencies are recorded for @absolutejs/secure-transfer/health. A record
+  // that fails to open is usually tampered or corrupt ciphertext, not a broken
+  // provider, so it counts against the download instead.
+  const options: SecureTransferClientOptions = {
+    ...unwatched,
+    cryptoProvider: watchTransferCalls("crypto", unwatched.cryptoProvider, {
+      skip: new Set(["openRecord"]),
+    }),
+    store: watchTransferCalls("store", unwatched.store),
+    ...(unwatched.revocations === undefined
+      ? {}
+      : {
+          revocations: watchTransferCalls("revocations", unwatched.revocations),
+        }),
+    ...(unwatched.resumable === undefined
+      ? {}
+      : {
+          resumable: {
+            ...unwatched.resumable,
+            protector: watchTransferCalls(
+              "receipts",
+              unwatched.resumable.protector,
+            ),
+            store: watchTransferCalls("receipts", unwatched.resumable.store),
+          },
+        }),
+  };
   validatePolicy(options.policy);
   requireText(options.cryptoProvider.id, "crypto provider id");
   requireText(options.cryptoProvider.protocol, "crypto provider protocol");
@@ -773,7 +805,7 @@ export const createSecureTransferClient = (
     }
   };
 
-  return Object.freeze({
+  const client: SecureTransferClient = Object.freeze({
     activateReplacement: async ({
       authenticatedContext,
       persistReplacement,
@@ -985,5 +1017,39 @@ export const createSecureTransferClient = (
     },
     resumeUpload,
     upload,
+  });
+
+  // How each download went, for @absolutejs/secure-transfer/health. An expired
+  // or revoked attachment is the policy working, and a missing configuration
+  // is the app's, so neither counts.
+  const recordedDownload = async (
+    key: "download" | "downloadRange",
+    descriptor: SecureTransferDescriptor,
+    run: () => Promise<void>,
+  ): Promise<void> => {
+    try {
+      await run();
+      recordTransferSuccess("download", key);
+    } catch (error) {
+      if (
+        !(error instanceof SecureTransferRevokedError) &&
+        !(error instanceof SecureTransferConfigurationError) &&
+        !(descriptor.expiresAt <= now())
+      )
+        recordTransferFailure("download", key, error);
+      throw error;
+    }
+  };
+
+  return Object.freeze({
+    ...client,
+    download: (descriptor, sink) =>
+      recordedDownload("download", descriptor, () =>
+        client.download(descriptor, sink),
+      ),
+    downloadRange: (descriptor, range, sink) =>
+      recordedDownload("downloadRange", descriptor, () =>
+        client.downloadRange(descriptor, range, sink),
+      ),
   });
 };

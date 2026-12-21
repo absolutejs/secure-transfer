@@ -1,6 +1,7 @@
 export * from "./client";
 export * from "./codec";
 export * from "./errors";
+export { watchSecureTransferSweeps } from "./healthLog";
 export type * from "./types";
 export {
   SECURE_TRANSFER_CONTRACT,
