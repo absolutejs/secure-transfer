@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "The README's License section said Apache-2.0; the package is licensed under the Business Source License 1.1 (as package.json and LICENSE always said), and the section now names the Additional Use Grant and the Change Date"
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.3.4"
+		},
+		{
+			"changes": [
+				{
 					"detail": "`@absolutejs/secure-transfer/health` exports `createSecureTransferHealthChecks` for `@absolutejs/health`, and the main entry exports `watchSecureTransferSweeps` for the process that runs expiry sweeps. The client now records each call to the ciphertext store, the crypto provider, the revocation store and the resumable-receipt store, and how each download went. `transfer_store`, `transfer_crypto`, `transfer_revocations` and `transfer_receipts` fail when those fail (refused credentials and missing tables at once); `transfer_downloads` warns when downloads keep failing (expired and revoked attachments don't count, and a record that won't open counts here rather than against the crypto provider); and, given `sweepEveryMs`, `transfer_sweeps` shows sweeps failing or stopping. Messages name calls and outcome kinds only. `@absolutejs/health` is an optional peer.",
 					"kind": "added",
 					"summary": "Health checks for storage, encryption, revocations, resumable uploads, downloads and expiry sweeps",
