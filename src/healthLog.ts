@@ -299,8 +299,13 @@ export const watchTransferCalls = <Target extends object>(
 ): Target => {
   const marker = Symbol.for(`@absolutejs/secure-transfer/watched/${series}`);
   if (Reflect.get(target, marker) === true) return target;
-  return new Proxy(target, {
-    get: (object, property) => {
+  /* The proxy stands on an empty object that inherits from the dependency,
+   * not on the dependency itself: a frozen store's methods are
+   * non-configurable, and a proxy must return those exactly as they are. */
+  const stand: Target = Object.create(target);
+  return new Proxy(stand, {
+    get: (_stand, property) => {
+      const object = target;
       if (property === marker) return true;
       const value: unknown = Reflect.get(object, property, object);
       if (
