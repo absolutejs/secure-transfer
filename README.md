@@ -205,6 +205,32 @@ plaintext until the caller protects it with `@absolutejs/secure-messaging` or an
 E2EE envelope. Never place it in object metadata, logs, URLs, push payloads, or a
 normal chat message.
 
+## Health checks
+
+`@absolutejs/secure-transfer/health` gives `@absolutejs/health` described checks, all for the team.
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createSecureTransferHealthChecks } from "@absolutejs/secure-transfer/health";
+
+const checker = createHealthChecker({
+  checks: createSecureTransferHealthChecks({ sweepEveryMs: 3_600_000 }),
+});
+```
+
+Nothing to wire: `createSecureTransferClient` records each call to the ciphertext store, the crypto provider, the revocation store and the resumable-receipt store, and how each download went. The process that runs expiry sweeps wraps its lifecycle store with `watchSecureTransferSweeps` and passes `sweepEveryMs`. Messages name calls and outcome kinds only, never a transfer, attachment, conversation, file name or content.
+
+| Check                  | Fails or warns when                                                                                                                                                                      |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `transfer_store`       | The ciphertext store fails. 3 in a row, or half of 5 or more, fails; refused credentials fail at once.                                                                                   |
+| `transfer_crypto`      | The crypto provider fails to create keys or seal records. A record that won't open counts against downloads instead.                                                                     |
+| `transfer_revocations` | The revocation store fails. Downloads fail closed without it.                                                                                                                            |
+| `transfer_receipts`    | The resumable-receipt store or protector fails, so uploads can't resume.                                                                                                                 |
+| `transfer_downloads`   | Downloads keep failing: missing or tampered records, or descriptors that don't match. Expired and revoked attachments don't count. Warns only, since descriptors come from other people. |
+| `transfer_sweeps`      | With `sweepEveryMs`: sweeps fail, or none has finished in twice the interval (expired ciphertext is kept).                                                                               |
+
+Options: `windowMs` (15 min), `failAfter` (3), `graceMs` (2 min), `sweepEveryMs`, `exclude`, `describe` and `group`. `@absolutejs/health` is an optional peer.
+
 ## Security model
 
 - Storage receives opaque transfer IDs, record indexes, ciphertext sizes, and
