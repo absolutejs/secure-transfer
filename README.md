@@ -276,4 +276,4 @@ supersession after MLS membership changes.
 
 ## License
 
-Apache-2.0
+Business Source License 1.1. Production use is free except offering it as a competing hosted encrypted file transfer or secure file sharing service (such as Tresorit Send, Proton Drive, or WeTransfer); see the Additional Use Grant in [LICENSE](./LICENSE). Converts to Apache 2.0 on December 9, 2030.
