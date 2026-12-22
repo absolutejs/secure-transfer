@@ -34,7 +34,16 @@ import {
 export {
   clearTransferHealthLog,
   clearTransferSweeps,
+  recordTransferFailure,
+  recordTransferProblem,
+  recordTransferSuccess,
+  TRANSFER_FAILURE,
+  transferFailure,
+  transferFailureKind,
+  watchTransferCalls,
+  type TransferFailureKind,
   type TransferHealthEvent,
+  type TransferHealthSeries,
 } from "./healthLog";
 
 export type SecureTransferHealthCheckName =
