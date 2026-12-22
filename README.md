@@ -231,6 +231,21 @@ Nothing to wire: `createSecureTransferClient` records each call to the ciphertex
 
 Options: `windowMs` (15 min), `failAfter` (3), `graceMs` (2 min), `sweepEveryMs`, `exclude`, `describe` and `group`. `@absolutejs/health` is an optional peer.
 
+Failures are classified through their causes, including the reasons inside an
+`AggregateError`. The classifier reads:
+
+- Postgres SQLSTATEs, including refused credentials (28P01, 28000);
+- Redis error words (`NOAUTH`, `WRONGPASS`, `READONLY`, `OOM`, `LOADING`);
+- S3 error names and `$metadata` status (`InvalidAccessKeyId` and
+  `SignatureDoesNotMatch` are refused credentials, `AccessDenied` is permission,
+  `NoSuchBucket` is configuration, `SlowDown` is busy);
+- filesystem codes (`ENOSPC` is full, `EACCES` is permission, `EROFS` is
+  read-only, `EMFILE` is busy).
+
+An adapter can say a kind itself with `transferFailure(kind, message, { cause })`.
+That, along with `watchTransferCalls`, the `recordTransfer*` recorders and
+`transferFailureKind`, is exported from `@absolutejs/secure-transfer/health`.
+
 ## Security model
 
 - Storage receives opaque transfer IDs, record indexes, ciphertext sizes, and

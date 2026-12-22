@@ -6,6 +6,30 @@
 			"changes": [
 				{
 					"kind": "fixed",
+					"summary": "Failures are classified by what the store said: refused Postgres credentials (28P01, 28000), Redis error words (NOAUTH, WRONGPASS, NOPERM, READONLY, OOM, LOADING, BUSY), S3 error names and $metadata status (InvalidAccessKeyId, SignatureDoesNotMatch, AccessDenied, NoSuchBucket, SlowDown), filesystem codes (ENOSPC, EACCES, EROFS, EMFILE) and reasons inside an AggregateError; before, most read as plain errors and a 403 AccessDenied as refused credentials",
+					"symbols": [
+						"transferFailureKind"
+					]
+				},
+				{
+					"kind": "added",
+					"summary": "transferFailure(kind) hints, read first through causes; watchTransferCalls, recordTransferSuccess/Problem/Failure and transferFailureKind exported from @absolutejs/secure-transfer/health for adapters",
+					"symbols": [
+						"transferFailure",
+						"TRANSFER_FAILURE",
+						"watchTransferCalls",
+						"TransferFailureKind",
+						"TransferHealthSeries"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.3.6"
+		},
+		{
+			"changes": [
+				{
+					"kind": "fixed",
 					"summary": "Health watching no longer breaks frozen dependencies: a store passed through Object.freeze threw a TypeError on its first method call once wrapped, because a proxy must return a frozen object's methods unchanged. The watcher now stands on an object that inherits from the dependency"
 				}
 			],

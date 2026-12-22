@@ -149,8 +149,15 @@ const causesOf = (error: unknown) => {
     chain.length < MAX_CAUSES &&
     !chain.includes(link);
     link = read(link, "cause")
-  )
+  ) {
     chain.push(link);
+    // fetch reports a host with several addresses as an AggregateError whose
+    // reasons are in `errors`, not `cause`.
+    const errors = read(link, "errors");
+    if (Array.isArray(errors))
+      for (const each of errors.slice(0, MAX_CAUSES))
+        if (each instanceof Object && !chain.includes(each)) chain.push(each);
+  }
   return chain;
 };
 
@@ -159,8 +166,15 @@ const statusOf = (error: unknown) => {
     const value = Number(read(error, name));
     if (Number.isInteger(value) && value >= 100 && value < 600) return value;
   }
-  const nested = Number(read(read(error, "response"), "status"));
-  return Number.isInteger(nested) ? nested : Number.NaN;
+  // The AWS SDK keeps it in $metadata.
+  for (const nested of [
+    read(read(error, "response"), "status"),
+    read(read(error, "$metadata"), "httpStatusCode"),
+  ]) {
+    const value = Number(nested);
+    if (Number.isInteger(value) && value >= 100 && value < 600) return value;
+  }
+  return Number.NaN;
 };
 
 /* Postgres reports a five-character SQLSTATE: in `code` (node-postgres,
@@ -172,6 +186,7 @@ const sqlStateOf = (error: unknown) =>
   );
 
 const SQL_STATES: ReadonlyArray<[RegExp, TransferFailureKind]> = [
+  [/^28P01$|^28000$/u, "credentials"],
   [/^42P01$|^42703$|^42883$/u, "schema"],
   [/^42501$/u, "permission"],
   [/^25006$/u, "readonly"],
@@ -182,10 +197,92 @@ const SQL_STATES: ReadonlyArray<[RegExp, TransferFailureKind]> = [
   [/^40001$|^40P01$/u, "conflict"],
 ];
 
+const FAILURE_KINDS: ReadonlySet<string> = new Set<TransferFailureKind>([
+  "busy",
+  "configuration",
+  "conflict",
+  "credentials",
+  "down",
+  "error",
+  "full",
+  "permission",
+  "protocol",
+  "readonly",
+  "rejected",
+  "schema",
+  "timeout",
+  "unsafe",
+]);
+
+/** The property an adapter sets on an error (or its cause) to say what kind of
+ *  failure it is, when only the adapter knows. */
+export const TRANSFER_FAILURE = "transferFailure";
+
+/**
+ * An error that says its kind, for an adapter to throw (or pass as `cause`).
+ * Only the name and the kind are read; the message never reaches the log.
+ */
+export const transferFailure = (
+  kind: TransferFailureKind,
+  message = "Secure transfer failed",
+  options: { cause?: unknown; name?: string } = {},
+): Error & { transferFailure: TransferFailureKind } => {
+  const error = new Error(
+    message,
+    options.cause === undefined ? undefined : { cause: options.cause },
+  );
+  if (options.name) error.name = options.name;
+  return Object.assign(error, { transferFailure: kind });
+};
+
+/* Redis answers with an error word first: NOAUTH, READONLY, OOM... */
+const REDIS: ReadonlyArray<[RegExp, TransferFailureKind]> = [
+  [/^(?:NOAUTH|WRONGPASS)\b/u, "credentials"],
+  [/^NOPERM\b/u, "permission"],
+  [/^READONLY\b/u, "readonly"],
+  [/^OOM\b/u, "full"],
+  [/^(?:LOADING|BUSY|TRYAGAIN|MASTERDOWN|CLUSTERDOWN)\b/u, "busy"],
+];
+
+/* A filesystem store's errno codes, and S3's error names (the AWS SDK puts
+ * them in `name` and `Code`). */
+const CODES: Readonly<Record<string, TransferFailureKind>> = {
+  AccessDenied: "permission",
+  CredentialsProviderError: "credentials",
+  EACCES: "permission",
+  EBUSY: "busy",
+  EDQUOT: "full",
+  EMFILE: "busy",
+  ENFILE: "busy",
+  ENOSPC: "full",
+  EPERM: "permission",
+  EROFS: "readonly",
+  ExpiredToken: "credentials",
+  InvalidAccessKeyId: "credentials",
+  InvalidToken: "credentials",
+  NoSuchBucket: "configuration",
+  SignatureDoesNotMatch: "credentials",
+  SlowDown: "busy",
+  ThrottlingException: "busy",
+};
+
 const kindOf = (error: unknown): TransferFailureKind => {
+  const hinted = read(error, TRANSFER_FAILURE);
+  if (typeof hinted === "string" && FAILURE_KINDS.has(hinted))
+    return hinted as TransferFailureKind;
   const state = sqlStateOf(error);
   const known = state && SQL_STATES.find(([pattern]) => pattern.test(state));
   if (known) return known[1];
+  for (const name of ["code", "errno", "name", "Code"]) {
+    const value = read(error, name);
+    if (typeof value === "string" && Object.hasOwn(CODES, value))
+      return CODES[value] ?? "error";
+  }
+  const message = read(error, "message");
+  const redis =
+    typeof message === "string" &&
+    REDIS.find(([pattern]) => pattern.test(message));
+  if (redis) return redis[1];
   // The package's own errors say what went wrong by their class.
   const name = read(error, "name");
   if (name === "SecureTransferProtocolError") return "protocol";
@@ -194,6 +291,7 @@ const kindOf = (error: unknown): TransferFailureKind => {
   const text = [
     read(error, "name"),
     read(error, "code"),
+    read(error, "errno"),
     read(error, "message"),
   ]
     .filter((part) => typeof part === "string")
@@ -215,7 +313,9 @@ const kindOf = (error: unknown): TransferFailureKind => {
   if (
     status === 401 ||
     status === 403 ||
-    /unauthori[sz]ed|forbidden|invalid api key/iu.test(text)
+    /unauthori[sz]ed|forbidden|invalid api key|password authentication failed/iu.test(
+      text,
+    )
   )
     return "credentials";
   if (status === 429) return "busy";
