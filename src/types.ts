@@ -51,6 +51,7 @@ export type SecureTransferStore = {
     readonly recordIndex: number;
     readonly transferId: string;
   }): Promise<"created" | "exists">;
+  /** Idempotent exact transfer removal. Resolve only after confirming absence. */
   removeTransfer(transferId: string): Promise<void>;
 };
 
@@ -363,6 +364,12 @@ export type SecureTransferClient = {
     conversationId: string,
     attachmentId: string,
   ) => Promise<{ descriptor: SecureTransferDescriptor; revision: number }>;
+  readonly cancelUpload: (transferId: string, reason: string) => Promise<void>;
+  readonly confirmUploadStopped: (input: {
+    hash: string;
+    writer: string;
+    evidence: string;
+  }) => Promise<void>;
   readonly drainCleanup: (
     limit?: number,
   ) => Promise<{ examined: number; removed: number; pending: number }>;
@@ -386,7 +393,7 @@ export type SecureTransferClient = {
       import("./ledger").TransferSourceBinding & {
         source: SecureTransferResumeSource;
       },
-  ) => Promise<{ readonly receiptId: string }>;
+  ) => Promise<{ readonly receiptId: string; readonly transferId: string }>;
   readonly download: (
     descriptor: SecureTransferDescriptor,
     sink: SecureTransferSink,

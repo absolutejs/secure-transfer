@@ -1,4 +1,13 @@
 import {
+  allocation,
+  allocate,
+  activate,
+  release,
+  capacityPolicy,
+  saveAllocation,
+  type TransferAllocation,
+} from "./capacity";
+import {
   encodeSecureTransferDescriptor,
   decodeSecureTransferDescriptor,
   hashSecureTransferDescriptor,
@@ -41,9 +50,12 @@ type Action =
   | "notice"
   | "adopt"
   | "cleanup"
+  | "cancel"
+  | "confirm-stopped"
   | "recover"
   | "remove";
 type Detail = {
+  writer?: string;
   receiptId?: string;
   source?: TransferSourceBinding;
   authorityEvidence?: string;
@@ -59,6 +71,10 @@ export type TransferAccess = {
   store: AttachmentStore;
   protector: SecureTransferReceiptProtector;
   synthetic?: true;
+  verifyStopped: (
+    proof: TransferActor &
+      TransferCleanup & { writer: string; evidence: string },
+  ) => Promise<boolean>;
   authorize: (
     input: TransferActor &
       Subject &
@@ -122,15 +138,17 @@ export function createLedger(
   objects: SecureTransferStore,
   now: () => number,
   max: number,
+  ceiling: number,
 ) {
   requireValid(
     access?.actor &&
       typeof access.store?.transaction === "function" &&
       typeof access.authorize === "function" &&
+      typeof access.verifyStopped === "function" &&
       typeof access.protector?.protect === "function" &&
       typeof access.protector.open === "function",
   );
-  const { actor: raw, store, authorize, protector } = access;
+  const { actor: raw, store, authorize, protector, verifyStopped } = access;
   const actor = Object.freeze({
     tenantId: raw.tenantId,
     identityId: raw.identityId,
@@ -170,9 +188,14 @@ export function createLedger(
     extras: Detail = {},
     hash?: string,
   ) => {
-    const unexpired = !["cleanup", "remove", "revoke", "notice"].includes(
-      action,
-    );
+    const unexpired = ![
+      "cleanup",
+      "cancel",
+      "confirm-stopped",
+      "remove",
+      "revoke",
+      "notice",
+    ].includes(action);
     if (unexpired) fresh(d);
     if (["upload", "resume", "begin"].includes(action))
       requireValid(d.senderDeviceId === actor.deviceId);
@@ -216,7 +239,16 @@ export function createLedger(
     const hash = await fingerprint(d),
       key = await headKey(d);
     const epoch = await allow(action, d, extra, hash);
-    const h = await run(async (tx) => active(await read(tx, key), hash));
+    const h = await run(async (tx) => {
+      const head = active(await read(tx, key), hash);
+      const charge = await allocation(tx, hash);
+      requireValid(
+        charge?.status === "active" &&
+          charge.records === d.recordCount &&
+          charge.bytes >= d.plaintextBytes,
+      );
+      return head;
+    });
     requireValid(epoch >= h.epoch);
     fresh(d);
     return h;
@@ -231,6 +263,16 @@ export function createLedger(
       if (prior) active(before, prior);
       else requireValid(!before);
       requireValid((await tx.get(k)) === null);
+      fresh(d);
+      await allocate(
+        tx,
+        ref(d, hash),
+        actor.identityId,
+        d.recordCount,
+        ceiling,
+        now(),
+        "staging",
+      );
       await tx.put(k, hash);
     });
   }
@@ -274,7 +316,9 @@ export function createLedger(
     return run(async (tx) => {
       const old = await read(tx, key);
       const known = await tx.get(id);
+      const charge = await allocation(tx, hash);
       if (old?.hash === hash) {
+        requireValid(charge?.status === "active");
         requireValid(
           !old.revoked &&
             old.activation === activation &&
@@ -316,7 +360,21 @@ export function createLedger(
         known === hash ||
           ((action === "adopt" || action === "activate") && known === null),
       );
-      if (known === null) await tx.put(id, hash);
+      if (known === null) {
+        await allocate(
+          tx,
+          item,
+          actor.identityId,
+          d.recordCount,
+          ceiling,
+          now(),
+          "active",
+        );
+        await tx.put(id, hash);
+      } else {
+        requireValid(charge && charge.owner === actor.identityId);
+        await activate(tx, charge, now());
+      }
       requireValid((await tx.get("revoked:" + hash)) === null);
       fresh(d);
       const revision = (old?.revision ?? 0) + 1;
@@ -356,6 +414,7 @@ export function createLedger(
       key = await headKey(d);
     const epoch = await allow(action, d, extras, hash);
     return run(async (tx) => {
+      await capacityPolicy(tx);
       const h = await read(tx, key);
       requireValid(h && h.hash === hash && epoch >= h.epoch);
       const result = h.revoked ? "exists" : "created";
@@ -379,8 +438,203 @@ export function createLedger(
       return result as "created" | "exists";
     });
   }
-  async function clean(job: TransferCleanup) {
-    const k = "cleanup:" + job.hash;
+  async function write(
+    d: Descriptor,
+    input: Parameters<SecureTransferStore["putRecord"]>[0],
+    checkLive: () => Promise<void>,
+  ) {
+    const hash = await fingerprint(d),
+      token = crypto.randomUUID();
+    await run(async (tx) => {
+      const row = await allocation(tx, hash);
+      requireValid(
+        row &&
+          row.owner === actor.identityId &&
+          row.status === "staging" &&
+          !row.writer &&
+          now() - row.touched < (await capacityPolicy(tx)).inactivityMs &&
+          input.bytes.length <= row.bytes / row.records,
+      );
+      fresh(d);
+      await saveAllocation(tx, { ...row, touched: now(), writer: token });
+    });
+    try {
+      await checkLive();
+      await run(async (tx) => {
+        const current = await allocation(tx, hash);
+        requireValid(
+          current?.writer === token &&
+            current.status === "staging" &&
+            now() - current.touched < (await capacityPolicy(tx)).inactivityMs,
+        );
+        fresh(d);
+      });
+    } catch (error) {
+      await run(async (tx) => {
+        const current = await allocation(tx, hash);
+        if (current?.writer === token) {
+          delete current.writer;
+          await saveAllocation(tx, current);
+        }
+      });
+      throw error;
+    }
+    const result = await objects.putRecord(input);
+    if (result === "created")
+      await run(async (tx) => {
+        const row = await allocation(tx, hash);
+        requireValid(row && row.writer === token);
+        delete row.writer;
+        await saveAllocation(tx, { ...row, touched: now() });
+      });
+    return result;
+  }
+  function jobFor(row: TransferAllocation): TransferCleanup {
+    const {
+      hash,
+      attachmentId,
+      conversationId,
+      senderDeviceId,
+      transferId,
+      storeId,
+      expiresAt,
+    } = row;
+    return {
+      attachmentId,
+      conversationId,
+      senderDeviceId,
+      transferId,
+      storeId,
+      expiresAt,
+      hash,
+    };
+  }
+  async function retire(
+    tx: AttachmentTransaction,
+    row: TransferAllocation,
+    reason: string,
+  ) {
+    requireValid(row.status !== "quarantine");
+    if (row.status === "retiring") return;
+    if (row.status === "active") {
+      const key = await headKey(row),
+        h = await read(tx, key);
+      if (h?.hash === row.hash && !h.revoked)
+        await tx.put(
+          key,
+          JSON.stringify({
+            ...jobFor(row),
+            revision: h.revision + 1,
+            epoch: h.epoch,
+            revoked: true,
+          }),
+        );
+    }
+    if (!(await tx.get("revoked:" + row.hash)))
+      await tx.put(
+        "revoked:" + row.hash,
+        JSON.stringify({ at: now(), actor, reason }),
+      );
+    await tx.put("cleanup:" + row.hash, JSON.stringify(jobFor(row)));
+    await saveAllocation(tx, { ...row, status: "retiring" });
+  }
+  async function touch(d: Descriptor) {
+    const hash = await fingerprint(d);
+    await run(async (tx) => {
+      const row = await allocation(tx, hash);
+      requireValid(
+        row &&
+          row.status === "staging" &&
+          row.owner === actor.identityId &&
+          now() - row.touched < (await capacityPolicy(tx)).inactivityMs,
+      );
+      fresh(d);
+      await saveAllocation(tx, { ...row, touched: now() });
+    });
+  }
+  async function abandon(d: Descriptor) {
+    const hash = await fingerprint(d);
+    await run(async (tx) => {
+      const row = await allocation(tx, hash);
+      if (row?.status === "staging" && row.owner === actor.identityId)
+        await retire(tx, row, "failed");
+    });
+  }
+  async function cancelUpload(transferId: string, reason: string) {
+    requireValid(text(transferId) && text(reason));
+    const id = await digest(JSON.stringify([objects.id, transferId]));
+    const item = await run(async (tx) =>
+      allocation(tx, (await tx.get(id)) ?? ""),
+    );
+    requireValid(
+      item && item.status === "staging" && item.owner === actor.identityId,
+    );
+    await allow("cancel", item, { reason }, item.hash);
+    await run(async (tx) => {
+      const row = await allocation(tx, item.hash);
+      requireValid(row && row.status === "staging");
+      await retire(tx, row, reason);
+    });
+  }
+  async function confirmStopped(input: {
+    hash: string;
+    writer: string;
+    evidence: string;
+  }) {
+    const { hash, writer, evidence } = input;
+    requireValid(text(evidence) && text(writer) && /^[a-f0-9]{64}$/.test(hash));
+    const row = await run((tx) => allocation(tx, hash));
+    requireValid(
+      row &&
+        row.writer === writer &&
+        row.status === "retiring" &&
+        row.storeId === objects.id,
+    );
+    requireValid(
+      (await verifyStopped({ ...actor, ...jobFor(row), writer, evidence })) ===
+        true,
+    );
+    await allow(
+      "confirm-stopped",
+      row,
+      { authorityEvidence: evidence, writer },
+      hash,
+    );
+    await run(async (tx) => {
+      const current = await allocation(tx, hash);
+      requireValid(
+        current && current.writer === writer && current.status === "retiring",
+      );
+      await tx.put(
+        "stopped:" + hash,
+        JSON.stringify({ writer, evidence, actor, at: now() }),
+      );
+      delete current.writer;
+      await saveAllocation(tx, current);
+    });
+  }
+  async function scan(limit: number) {
+    await run(async (tx) => {
+      const policy = await capacityPolicy(tx);
+      const items = await tx.list("live:", (await tx.get("scan")) ?? "", limit);
+      for (const [, raw] of items) {
+        const row: TransferAllocation = JSON.parse(raw);
+        if (row.status === "quarantine" || row.status === "retiring") continue;
+        const at = now();
+        requireValid(Number.isSafeInteger(at) && at >= 0);
+        if (row.expiresAt <= at) await retire(tx, row, "expired");
+        else if (
+          row.status === "staging" &&
+          at - row.touched >= policy.inactivityMs
+        )
+          await retire(tx, row, "inactive");
+      }
+      await tx.put("scan", items.length === limit ? items.at(-1)![0] : "");
+    });
+  }
+  async function clean(job: TransferCleanup, draining = false) {
+    const k = "cleanup:" + job.hash,
+      token = crypto.randomUUID();
     try {
       requireValid(objects.id === job.storeId);
       await allow("cleanup", job, {}, job.hash);
@@ -392,14 +646,52 @@ export function createLedger(
         );
         const value = await tx.get(k);
         if (value === "done") return false;
-        requireValid(value === JSON.stringify(job));
+        const row = await allocation(tx, job.hash);
+        requireValid(
+          row &&
+            !row.writer &&
+            row.status !== "quarantine" &&
+            JSON.stringify(jobFor(row)) ===
+              JSON.stringify(jobFor(job as TransferAllocation)) &&
+            value !== null,
+        );
+        const at = now(),
+          until = at + (await capacityPolicy(tx)).cleanupLeaseMs;
+        requireValid(
+          Number.isSafeInteger(until) && (!row.claim || row.claim.until <= at),
+        );
+        await saveAllocation(tx, {
+          ...row,
+          status: "retiring",
+          claim: { token, until },
+        });
         return true;
       });
-      if (pending) {
+      if (!pending) return !draining;
+      try {
+        await allow("cleanup", job, {}, job.hash);
+        await run(async (tx) => {
+          const row = await allocation(tx, job.hash);
+          requireValid(row?.claim?.token === token && row.claim.until > now());
+        });
         await objects.removeTransfer(job.transferId);
-        await run((tx) => tx.put(k, "done"));
+        await run(async (tx) => {
+          const row = await allocation(tx, job.hash);
+          requireValid(row?.claim?.token === token);
+          await release(tx, row);
+          await tx.put(k, "done");
+        });
+        return true;
+      } catch {
+        await run(async (tx) => {
+          const row = await allocation(tx, job.hash);
+          if (row?.claim?.token === token) {
+            delete row.claim;
+            await saveAllocation(tx, row);
+          }
+        });
+        return false;
       }
-      return true;
     } catch {
       return false;
     }
@@ -412,13 +704,30 @@ export function createLedger(
     revoke,
     current,
     reserve,
+    touch,
+    write,
+    abandon,
+    cancelUpload,
+    confirmStopped,
     fresh,
     cleanup: async (d: Descriptor) => clean(ref(d, await fingerprint(d))),
     async drain(limit = 50) {
       requireValid(Number.isSafeInteger(limit) && limit > 0 && limit <= 500);
-      const jobs = await run((tx) => tx.pending(limit));
+      await scan(limit);
+      const jobs = await run(async (tx) => {
+        const after = (await tx.get("drain")) ?? "";
+        let batch = await tx.pending(limit, after);
+        if (!batch.length && after) batch = await tx.pending(limit);
+        await tx.put(
+          "drain",
+          batch.length === limit
+            ? "cleanup:" + JSON.parse(batch.at(-1)!).hash
+            : "",
+        );
+        return batch;
+      });
       let removed = 0;
-      for (const raw of jobs) if (await clean(JSON.parse(raw))) removed++;
+      for (const raw of jobs) if (await clean(JSON.parse(raw), true)) removed++;
       return { examined: jobs.length, removed, pending: jobs.length - removed };
     },
     async recover(conversationId: string, attachmentId: string) {

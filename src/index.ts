@@ -11,3 +11,9 @@ export {
 } from "./types";
 export * from "./storage";
 export type * from "./ledger";
+export {
+  initializeTransferCapacity,
+  readTransferUsage,
+  listTransferAllocations,
+} from "./capacity";
+export type * from "./capacity";

@@ -12,6 +12,7 @@ const transfer = createSecureTransferClient({
   access: {
     actor: { tenantId, identityId, deviceId, enrollmentRevision },
     authorize: verifyCurrentMembershipAndPermission,
+    verifyStopped: verifyWorkerExitAndObjectOwnership,
     protector: descriptorProtector,
     store: attachmentStore,
   },
@@ -277,6 +278,37 @@ File names and media types are untrusted display hints. Applications must enforc
 allowlists, size limits, safe download dispositions, and client-side inspection
 after decryption. Server-side malware scanning cannot inspect end-to-end encrypted
 ciphertext without deliberately changing the confidentiality boundary.
+
+## Migration to 0.5
+
+Stop every 0.4 writer and cleanup worker before the cutover. Older workers cannot see the new claims. Back up the ledger, protected receipts and objects. Keep stable tenant-specific storage namespaces and reserve IDs permanently. Apply SECURE_TRANSFER_LEDGER_MIGRATION. Custom stores must support transactional delete, ordered prefix list with an exclusive cursor, and pending with an exclusive cursor. Serialize all operations per tenant.
+
+Run initializeTransferCapacity once per tenant from a trusted administrative process. Even a new tenant needs explicit initialization. This example assumes a verified empty namespace.
+
+```ts
+await initializeTransferCapacity(attachmentStore, {
+  tenantId,
+  reviewer,
+  evidence,
+  inventoryComplete: true,
+  writersStopped: true,
+  inventory: [],
+  policy: {
+    tenant: { bytes: 10737418240, records: 20000, uploads: 20 },
+    user: { bytes: 1073741824, records: 2000, uploads: 3 },
+    inactivityMs: 3600000,
+    cleanupLeaseMs: 300000,
+  },
+});
+```
+
+For an existing tenant, match the physical inventory against every historical transfer ID reservation in the tenant ledger. The reservation key is the lowercase SHA-256 digest of the UTF-8 JSON array [storeId, transferId]. Its payload is the descriptor hash. Reconcile each entry independently with protected descriptors, verified ownership and deletion history. Supply inventory entries with item (TransferCleanup), owner (verified identityId), records, recordCeiling in bytes and state. Include every historical reservation. Use active for current heads, retiring for verified revoked objects awaiting deletion, absent only for confirmed removals, and quarantine for unverified objects. Charge quarantine to a reviewed custodian with a conservative size bound. Unknown orphan objects need an independently assigned unique inventory hash. If identity or size cannot be established, keep the tenant offline. The initializer checks ledger coverage and cannot discover omitted objects in external storage. Quarantine prevents automatic access or deletion. Keep the original inventory and review evidence for manual reconciliation. Restart unfinished uploads under new IDs.
+
+The stored tenant and per-identity limits apply together. The client reserves record count times the provider maximum ciphertext record size, including the final record. A replacement needs its own reservation while the original remains charged. The concurrent upload slot is returned at activation or confirmed cleanup. Budget separately for receipts, ledger history, metadata, object versions, replication and backend overhead. Use readTransferUsage and listTransferAllocations only behind administrative authorization. The latter returns an exclusive cursor for the next page.
+
+Schedule drainCleanup regularly per tenant and object store, including while there are no new uploads. Each call scans a bounded page of allocations and attempts a bounded page of jobs. Counts describe that batch only. Resume or cancel staged work using the returned receiptId or cancelUpload(transferId, reason). Failed, canceled, expired or idle uploads stop accepting new record writes. An outstanding writer keeps the full reservation. On a retiring allocation, verifyStopped must independently verify that the exact writer and any deferred writes have stopped and every object under the exact transfer ID is safe to delete. Reject conflicting ownership. Require separate live permission for confirm-stopped, cleanup and cancel. Submit confirmUploadStopped with the exact allocation hash, writer token and audit evidence reference. Never use elapsed time as proof.
+
+The cleanup lease permits another worker to retry an interrupted deletion after expiry. Size it above normal deletion latency. Custom removeTransfer implementations must be idempotent, operate on the exact immutable transfer prefix and confirm absence before resolving. Any uncertainty must reject. Keep old workers fenced and never reuse IDs. Raw adapter expiry sweeps cannot release ledger capacity. Use them only as supplementary maintenance with trusted cutoffs.
 
 ## Migration to 0.4
 

@@ -155,7 +155,7 @@ test("one activation wins, exact retry is idempotent and stale activation stays 
 test("reviewed offline adoption, storage outage and cleanup recovery", async () => {
   const old = createSurface(),
     d = await upload(old);
-  const ledger = createSyntheticAttachmentStore(),
+  const ledger = createSurface().ledger,
     f = createSurface(false, ledger);
   await expect(
     f.client.recoverAttachment(d.conversationId, d.attachmentId),

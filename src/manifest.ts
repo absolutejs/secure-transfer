@@ -17,6 +17,7 @@ export const manifest = defineManifest<{
       "stream authenticated records into an atomic destination",
       "send a private attachment descriptor through secure messaging",
       "detect missing reordered substituted or truncated transfer records",
+      "reserve tenant and user capacity and reconcile interrupted uploads",
       "resume an encrypted upload without reusing an AEAD nonce",
       "download an authenticated plaintext byte range",
       "revoke future attachment fetches with an E2EE policy tombstone",

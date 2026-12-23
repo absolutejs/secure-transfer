@@ -6,6 +6,28 @@
 			"changes": [
 				{
 					"kind": "breaking",
+					"summary": "Reserve tenant and user capacity and fence abandoned writes and concurrent cleanup.",
+					"migration": {
+						"instruction": "Stop old workers, review the complete inventory, initialize transfer capacity and supply verified writer recovery.",
+						"manual": true
+					},
+					"symbols": [
+						"SecureTransferClient",
+						"TransferAccess",
+						"AttachmentTransaction",
+						"createSecureTransferClient",
+						"SECURE_TRANSFER_LEDGER_MIGRATION",
+						"createLedger"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.5.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "breaking",
 					"summary": "Enforce live attachment access, atomic replacement and verified source recovery.",
 					"migration": {
 						"instruction": "Apply the attachment migration and review legacy descriptors offline. Restart old unfinished uploads. Supply verified access, revocation storage and immutable sources.",

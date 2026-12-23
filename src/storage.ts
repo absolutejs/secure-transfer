@@ -3,7 +3,13 @@ import { SecureTransferConfigurationError } from "./errors";
 export type AttachmentTransaction = {
   get: (key: string) => Promise<string | null>;
   put: (key: string, value: string) => Promise<void>;
-  pending: (limit: number) => Promise<string[]>;
+  delete: (key: string) => Promise<void>;
+  list: (
+    prefix: string,
+    after: string,
+    limit: number,
+  ) => Promise<[string, string][]>;
+  pending: (limit: number, after?: string) => Promise<string[]>;
 };
 export type AttachmentStore = {
   durability: "durable" | "synthetic";
@@ -22,6 +28,7 @@ CREATE TABLE IF NOT EXISTS absolute_transfer_state (
  pending boolean NOT NULL,
  PRIMARY KEY(tenant_id,entry_id)
 );
+CREATE INDEX IF NOT EXISTS absolute_transfer_scan ON absolute_transfer_state(tenant_id,entry_id COLLATE "C");
 CREATE INDEX IF NOT EXISTS absolute_transfer_pending ON absolute_transfer_state(tenant_id,entry_id) WHERE pending;`;
 
 export type TransferSqlClient = {
@@ -90,11 +97,28 @@ export function createPostgresAttachmentStore({
               [tenant, key, value, pending(key, value)],
             );
           },
-          async pending(limit) {
+          async delete(key) {
+            await query(
+              "DELETE FROM absolute_transfer_state WHERE tenant_id=$1 AND entry_id=$2",
+              [tenant, key],
+            );
+          },
+          async list(prefix, after, limit) {
             return (
               await query(
-                "SELECT payload FROM absolute_transfer_state WHERE tenant_id=$1 AND pending ORDER BY entry_id LIMIT $2",
-                [tenant, limit],
+                'SELECT entry_id,payload FROM absolute_transfer_state WHERE tenant_id=$1 AND left(entry_id,length($2::text))=$2 AND entry_id COLLATE "C" > $3 ORDER BY entry_id COLLATE "C" LIMIT $4',
+                [tenant, prefix, after, limit],
+              )
+            ).map(
+              (r) =>
+                [String(r.entry_id), String(r.payload)] as [string, string],
+            );
+          },
+          async pending(limit, after = "") {
+            return (
+              await query(
+                "SELECT payload FROM absolute_transfer_state WHERE tenant_id=$1 AND pending AND entry_id > $3 ORDER BY entry_id LIMIT $2",
+                [tenant, limit, after],
               )
             ).map((r) => String(r.payload));
           },
@@ -116,9 +140,18 @@ export function createSyntheticAttachmentStore(): AttachmentStore {
           put: async (k, v) => {
             data.set(k, v);
           },
-          pending: async (limit) =>
+          delete: async (k) => {
+            data.delete(k);
+          },
+          list: async (prefix, after, limit) =>
             [...data]
-              .filter(([k, v]) => pending(k, v))
+              .filter(([k]) => k.startsWith(prefix) && k > after)
+              .sort(([a], [b]) => (a < b ? -1 : 1))
+              .slice(0, limit),
+          pending: async (limit, after = "") =>
+            [...data]
+              .filter(([k, v]) => k > after && pending(k, v))
+              .sort(([a], [b]) => (a < b ? -1 : 1))
               .slice(0, limit)
               .map(([, v]) => v),
         });

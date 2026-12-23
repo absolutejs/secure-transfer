@@ -228,6 +228,7 @@ export const createSecureTransferClient = (
     options.store,
     now,
     options.policy.maximumDescriptorBytes,
+    options.cryptoProvider.maximumRecordCiphertextBytes,
   );
   const transferIdFactory =
     options.transferIdFactory ?? (() => crypto.randomUUID());
@@ -512,9 +513,10 @@ export const createSecureTransferClient = (
     let recordIndex = 0;
     let collision = false;
     let staged = false;
-    let installing = false;
+    let reserved = false;
     try {
       await ledger.reserve(descriptor, previous);
+      reserved = true;
       for await (const plaintext of recordsFrom(
         input.body,
         recordPlaintextBytes,
@@ -535,12 +537,16 @@ export const createSecureTransferClient = (
             "Crypto provider returned an empty record.",
           );
         await check(descriptor);
-        const stored = await options.store.putRecord({
-          bytes: ciphertext,
-          expiresAt: input.expiresAt,
-          recordIndex,
-          transferId,
-        });
+        const stored = await ledger.write(
+          descriptor,
+          {
+            bytes: ciphertext,
+            expiresAt: input.expiresAt,
+            recordIndex,
+            transferId,
+          },
+          () => check(descriptor),
+        );
         if (stored !== "created") {
           collision = true;
           throw new SecureTransferProtocolError(
@@ -555,18 +561,18 @@ export const createSecureTransferClient = (
           "Upload did not produce its declared record count.",
         );
       await check(descriptor);
-      installing = true;
+
       if (!previous) await ledger.install(descriptor, "upload");
       capability.bytes.fill(0);
       return descriptor;
     } catch (error) {
       capability.bytes.fill(0);
+      if (reserved) {
+        await ledger.abandon(descriptor).catch(() => undefined);
+        if (!collision && staged)
+          await ledger.cleanup(descriptor).catch(() => false);
+      }
       descriptor.capability.bytes.fill(0);
-      if (!collision && !installing && staged)
-        await ledger
-          .allow("cleanup", descriptor)
-          .then(() => options.store.removeTransfer(transferId))
-          .catch(() => undefined);
       throw error;
     }
   };
@@ -637,13 +643,13 @@ export const createSecureTransferClient = (
   };
 
   const verifySource = async (
-    d: SecureTransferUploadMetadata | SecureTransferDescriptor,
+    d: SecureTransferDescriptor,
     source: import("./types").SecureTransferResumeSource,
     binding: import("./ledger").TransferSourceBinding,
     compare: boolean,
   ) => {
     const configured = requireResumable();
-    const byteLength = "byteLength" in d ? d.byteLength : d.plaintextBytes;
+    const byteLength = d.plaintextBytes;
     const check = async () => {
       await ledger.allow(compare ? "resume" : "begin", d, { source: binding });
       if (
@@ -670,6 +676,7 @@ export const createSecureTransferClient = (
       byteLength,
     )) {
       await ledger.allow(compare ? "resume" : "begin", d, { source: binding });
+      await ledger.touch(d);
       hasher.update(bytes);
       if (compare && "transferId" in d) {
         const stored = await openRecord(d, index++);
@@ -713,31 +720,40 @@ export const createSecureTransferClient = (
           throw new SecureTransferProtocolError(
             "Generated receiptId exceeds 512 UTF-8 bytes.",
           );
-        await verifySource(descriptor, input.source, binding, false);
         await ledger.reserve(descriptor);
-        const protectedBytes = await protectReceipt(receiptId, {
-          ...binding,
-          scope: ledger.scope,
-          receiptId,
-          contract: SECURE_TRANSFER_UPLOAD_RECEIPT_CONTRACT,
-          descriptor,
-          nextRecordIndex: 0,
-          phase: "ready",
-        });
         try {
-          const result = await configured.store.create({
-            expiresAt: descriptor.expiresAt,
-            protectedBytes,
+          await verifySource(descriptor, input.source, binding, false);
+          const protectedBytes = await protectReceipt(receiptId, {
+            ...binding,
+            scope: ledger.scope,
             receiptId,
+            contract: SECURE_TRANSFER_UPLOAD_RECEIPT_CONTRACT,
+            descriptor,
+            nextRecordIndex: 0,
+            phase: "ready",
           });
-          if (result !== "created")
-            throw new SecureTransferProtocolError(
-              "Generated upload receipt identifier collided.",
-            );
-        } finally {
-          protectedBytes.fill(0);
+          try {
+            const result = await configured.store.create({
+              expiresAt: descriptor.expiresAt,
+              protectedBytes,
+              receiptId,
+            });
+            if (result !== "created")
+              throw new SecureTransferProtocolError(
+                "Generated upload receipt identifier collided.",
+              );
+          } finally {
+            protectedBytes.fill(0);
+          }
+          await ledger.touch(descriptor);
+          return Object.freeze({
+            receiptId,
+            transferId: descriptor.transferId,
+          });
+        } catch (error) {
+          await ledger.abandon(descriptor).catch(() => undefined);
+          throw error;
         }
-        return Object.freeze({ receiptId });
       } finally {
         capability.bytes.fill(0);
         descriptor.capability.bytes.fill(0);
@@ -833,6 +849,7 @@ export const createSecureTransferClient = (
           "Source version is no longer verified.",
         );
       await check();
+      await ledger.touch(descriptor);
       const initialRecordIndex = receipt.nextRecordIndex;
       const byteOffset = initialRecordIndex * descriptor.recordPlaintextBytes;
       const remainingBytes = descriptor.plaintextBytes - byteOffset;
@@ -903,12 +920,16 @@ export const createSecureTransferClient = (
               "Crypto provider returned an invalid record.",
             );
           await check();
-          const stored = await options.store.putRecord({
-            bytes: ciphertext,
-            expiresAt: descriptor.expiresAt,
-            recordIndex,
-            transferId: descriptor.transferId,
-          });
+          const stored = await ledger.write(
+            descriptor,
+            {
+              bytes: ciphertext,
+              expiresAt: descriptor.expiresAt,
+              recordIndex,
+              transferId: descriptor.transferId,
+            },
+            check,
+          );
           if (stored !== "created")
             throw new SecureTransferProtocolError(
               "Ciphertext appeared while a resumable record lease was held.",
@@ -954,6 +975,8 @@ export const createSecureTransferClient = (
 
   const client: SecureTransferClient = Object.freeze({
     drainCleanup: ledger.drain,
+    cancelUpload: ledger.cancelUpload,
+    confirmUploadStopped: ledger.confirmStopped,
     recoverAttachment: async (conversationId, attachmentId) => {
       const result = await ledger.recover(conversationId, attachmentId);
       validateDescriptor(result.descriptor);

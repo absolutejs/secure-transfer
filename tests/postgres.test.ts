@@ -1,12 +1,15 @@
+import { migration } from "./migration";
 import { test, expect } from "bun:test";
 import { SQL } from "bun";
 import {
   SECURE_TRANSFER_LEDGER_MIGRATION,
+  initializeTransferCapacity,
   createPostgresAttachmentStore,
   type TransferSqlClient,
 } from "../src";
 import {
   createSurface,
+  cutover,
   upload,
   resumableMetadata,
   resumableSource,
@@ -24,6 +27,7 @@ test.skipIf(!process.env.TRANSFER_TEST_POSTGRES)(
       };
       const store = () =>
         createPostgresAttachmentStore({ client, durability: "local-wal" });
+      await initializeTransferCapacity(store(), { ...cutover, inventory: [] });
       const f = createSurface(false, store());
       const d = await upload(f);
       const prepare = () =>
@@ -71,9 +75,44 @@ test.skipIf(!process.env.TRANSFER_TEST_POSTGRES)(
           })
         ).ciphertextRemoved,
       ).toBe(false);
-      expect(
-        (await createSurface(false, store()).client.drainCleanup()).removed,
-      ).toBe(1);
+      const workers = [
+        createSurface(false, store()),
+        createSurface(false, store()),
+      ];
+      for (const w of workers) {
+        const remove = w.store.removeTransfer;
+        w.store.removeTransfer = async (id) => {
+          await Bun.sleep(25);
+          await remove(id);
+        };
+      }
+      const drains = await Promise.all(
+        workers.map((w) => w.client.drainCleanup()),
+      );
+      expect(drains.reduce((n, r) => n + r.removed, 0)).toBe(1);
+      expect(workers.flatMap((w) => w.removed)).toEqual([
+        restored.descriptor.transferId,
+      ]);
+      const legacyStore = store();
+      await migration({
+        ...legacyStore,
+        transaction: (_, fn) => legacyStore.transaction("legacy", fn),
+      });
+      const constrained = store();
+      const scoped: typeof constrained = {
+        ...constrained,
+        transaction: (_, fn) => constrained.transaction("small", fn),
+      };
+      const limits = { bytes: 27, records: 3, uploads: 1 };
+      await initializeTransferCapacity(scoped, {
+        ...cutover,
+        inventory: [],
+        policy: { ...cutover.policy, user: limits, tenant: limits },
+      });
+      const race = await Promise.allSettled(
+        ["a", "b"].map((k) => upload(createSurface(true, scoped), k)),
+      );
+      expect(race.filter((r) => r.status === "fulfilled")).toHaveLength(1);
       await expect(
         f.client.recoverAttachment(d.conversationId, d.attachmentId),
       ).rejects.toThrow();

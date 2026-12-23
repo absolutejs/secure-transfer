@@ -1,5 +1,7 @@
 import {
   createSyntheticAttachmentStore,
+  initializeTransferCapacity,
+  type AttachmentStore,
   SECURE_TRANSFER_CONTRACT,
   createSecureTransferClient,
   decodeSecureTransferDescriptor,
@@ -19,10 +21,39 @@ import {
   type SecureTransferStore,
 } from "../src";
 
+export const cutover = {
+  tenantId: "tenant",
+  reviewer: "reviewer",
+  evidence: "verified empty",
+  writersStopped: true,
+  inventoryComplete: true,
+  inventory: [],
+  policy: {
+    tenant: { bytes: 50000, records: 5000, uploads: 100 },
+    user: { bytes: 50000, records: 5000, uploads: 100 },
+    cleanupLeaseMs: 50,
+    inactivityMs: 400,
+  },
+} as const;
+function fixtureStore(): AttachmentStore {
+  const store = createSyntheticAttachmentStore();
+  const ready = initializeTransferCapacity(store, {
+    ...cutover,
+    inventory: [],
+  });
+  return {
+    durability: "synthetic",
+    async transaction(tenant, fn) {
+      await ready;
+      return store.transaction(tenant, fn);
+    },
+  };
+}
 export const createSurface = (
   useDefaultIdFactories = false,
-  ledger = createSyntheticAttachmentStore(),
+  ledger = fixtureStore(),
   enrollmentRevision = 1,
+  identityId = "alice",
 ) => {
   let currentTime = 1_000;
   let capabilityId = 41;
@@ -195,12 +226,13 @@ export const createSurface = (
     access: {
       actor: {
         tenantId: "tenant",
-        identityId: "alice",
+        identityId,
         deviceId: "alice-phone",
         enrollmentRevision,
       },
       store: ledger,
       synthetic: true,
+      verifyStopped: async ({ evidence }) => evidence === "verified",
       protector: receiptProtector,
       authorize: async () =>
         allow
@@ -237,6 +269,7 @@ export const createSurface = (
   });
   return {
     client,
+    store,
     ledger,
     setVerified: (v: boolean) => (verified = v),
     setAllow: (v: boolean) => (allow = v),
