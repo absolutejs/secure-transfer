@@ -8,6 +8,13 @@ only ciphertext to an untrusted store, and downloads into a transactional sink.
 const transfer = createSecureTransferClient({
   cryptoProvider,
   store,
+  revocations,
+  access: {
+    actor: { tenantId, identityId, deviceId, enrollmentRevision },
+    authorize: verifyCurrentMembershipAndPermission,
+    protector: descriptorProtector,
+    store: attachmentStore,
+  },
   policy: {
     maximumAttachmentBytes: 1024 ** 4,
     maximumDescriptorBytes: 16 * 1024,
@@ -139,7 +146,6 @@ await transfer.activateReplacement({
     securityEpoch: membership.epoch,
     senderId: senderDeviceId,
   },
-  persistReplacement: saveProtectedDescriptor,
   previousDescriptor,
   removeSupersededCiphertext: true,
   replacement,
@@ -152,23 +158,17 @@ sender activate supersession and remove old ciphertext. A recipient strictly
 decodes the same payload and passes the message's authenticated context to
 `activateReplacement()`. Activation verifies the old descriptor hash, fresh
 transfer ID and capability, attachment, conversation, sender, purpose, and exact
-epoch. Its `persistReplacement` callback runs before the old tombstone is
-installed and must be durable, idempotent, and protect the bearer descriptor.
+epoch. The shared ledger installs the protected descriptor, advances its revision and revokes its predecessor in one transaction. Retrying the exact current activation returns the existing result. Competing or stale activations fail. Keep checking current membership while preparing new content. A removed member must immediately lose access. Remaining authorized members can read the prior revision until activation.
 
-If activation crashes after descriptor persistence but before supersession,
-retry the same payload. This temporarily leaves the old transfer usable instead
-of stranding the replacement. Expiry sweeps clean abandoned new ciphertext when
-a message can never be durably queued. Rate-limit rotations and prioritize only
-attachments that remain useful; membership churn must not become an unbounded
-re-encryption denial of service.
+Use `recoverAttachment(conversationId, attachmentId)` to read the current authorized revision after restart. Schedule `drainCleanup(limit)` on a trusted worker to retry pending idempotent deletion. It reports pending work within the examined batch. Storage failures never restore access. Sweep abandoned uploads separately.
 
 ## Resumable uploads
 
-Configure a `SecureTransferReceiptProtector` and
-`SecureTransferProtectedReceiptStore`, then persist the initial protected receipt
-before reading the source:
+Configure the resumable adapter with a protected receipt store, a protector, a lease duration, a streaming SHA-256 factory and a trusted immutable version check. In Bun, use `createSha256: () => new Bun.CryptoHasher("sha256")`. Browser hosts must supply a compatible incremental hasher. The verifySource callback checks the verified actor and exact source version, digest, size and attachment against authoritative storage. Provide the lowercase SHA-256 hex digest before beginning.
 
 ```ts
+const source = (offset: number) => file.slice(offset).stream();
+const binding = { sourceVersion, sourceSha256, source };
 const { receiptId } = await transfer.beginResumableUpload({
   attachmentId,
   byteLength: file.size,
@@ -176,13 +176,12 @@ const { receiptId } = await transfer.beginResumableUpload({
   expiresAt,
   fileName: file.name,
   senderDeviceId,
+  ...binding,
 });
-
-const descriptor = await transfer.resumeUpload({
-  receiptId,
-  source: (byteOffset) => file.slice(byteOffset).stream(),
-});
+const descriptor = await transfer.resumeUpload({ receiptId, ...binding });
 ```
+
+The source must be repeatable. Beginning reads it once. Completing verifies the full source again and compares every stored record using bounded memory. Completed receipts stay protected until expiry. An authorized retry can recover the original result without another source read. If the completion response was lost, wait for the previous lease to expire before retrying. Never resume under a different enrollment or source version.
 
 Receipts contain the transfer's bearer decryption capability. Core passes only
 protected opaque bytes to receipt storage and binds protection to `receiptId`.
@@ -278,6 +277,14 @@ File names and media types are untrusted display hints. Applications must enforc
 allowlists, size limits, safe download dispositions, and client-side inspection
 after decryption. Server-side malware scanning cannot inspect end-to-end encrypted
 ciphertext without deliberately changing the confidentiality boundary.
+
+## Migration to 0.4
+
+Pause writers and back up receipts, descriptors, tombstones and object storage. Use an isolated object namespace per tenant and a stable store ID. Keep IDs reserved permanently. Apply SECURE_TRANSFER_LEDGER_MIGRATION to PostgreSQL. Supply createPostgresAttachmentStore with a client whose transaction callback receives a parameterized query function returning rows on one connection. Require local-wal or synchronous-replica durability. For example, with Bun SQL use `transaction: (fn) => sql.begin((tx) => fn((query, params) => tx.unsafe(query, params)))`. Custom stores must serialize per tenant, roll back the full transaction on failure, and never evict state. Only isolated fixtures may opt into synthetic storage with synthetic true.
+
+Bind the actor to a verified host session. On every authorize call verify the tenant, identity, current device enrollment, conversation membership, scope, action, sender and permission. Return `{ allowed: true, currentMember: true, securityEpoch }` from current authoritative state. Return undefined on denial. Independently authenticate revocation notices and replacement context before passing them to the client. Restrict adoption, cleanup, removal and rotation to authorized principals. Use protected descriptor storage with stable keys and authenticated binding to the supplied receipt ID. Keep the trusted revocation store available for earlier tombstones and cooperating recipients. Never infer delivery from a successful local activation.
+
+Review each legacy descriptor against independent ownership, revocation, current revision and delivery history. Call adoptDescriptor with the descriptor and an audit reference only after verification. Quarantine unverifiable state. Receipt contract 2 rejects old receipts. Retire incomplete uploads and restart with fresh transfer IDs. Do not copy partial records into new uploads. Transactional sinks must keep staged bytes private, roll back on abort and enforce current access at their own external commit boundary.
 
 ## Scope
 

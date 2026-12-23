@@ -1,4 +1,5 @@
 import {
+  createSyntheticAttachmentStore,
   SECURE_TRANSFER_CONTRACT,
   createSecureTransferClient,
   decodeSecureTransferDescriptor,
@@ -18,7 +19,11 @@ import {
   type SecureTransferStore,
 } from "../src";
 
-export const createSurface = (useDefaultIdFactories = false) => {
+export const createSurface = (
+  useDefaultIdFactories = false,
+  ledger = createSyntheticAttachmentStore(),
+  enrollmentRevision = 1,
+) => {
   let currentTime = 1_000;
   let capabilityId = 41;
   let transferId = 0;
@@ -175,7 +180,33 @@ export const createSurface = (useDefaultIdFactories = false) => {
     sealRecord: async ({ context, plaintext }) =>
       Uint8Array.from([context.recordIndex, ...plaintext]),
   };
+  let allow = true,
+    epoch = 2,
+    verified = true,
+    failCleanup = false;
+  const remove = store.removeTransfer;
+  Object.assign(store, {
+    removeTransfer: async (id: string) => {
+      if (failCleanup) throw Error("offline");
+      return remove(id);
+    },
+  });
   const client = createSecureTransferClient({
+    access: {
+      actor: {
+        tenantId: "tenant",
+        identityId: "alice",
+        deviceId: "alice-phone",
+        enrollmentRevision,
+      },
+      store: ledger,
+      synthetic: true,
+      protector: receiptProtector,
+      authorize: async () =>
+        allow
+          ? { allowed: true, currentMember: true, securityEpoch: epoch }
+          : undefined,
+    },
     cryptoProvider: provider,
     now: () => currentTime,
     policy: {
@@ -189,6 +220,8 @@ export const createSurface = (useDefaultIdFactories = false) => {
     },
     resumable: {
       leaseDurationMs: 100,
+      verifySource: async () => verified,
+      createSha256: () => new Bun.CryptoHasher("sha256"),
       ...(useDefaultIdFactories
         ? {}
         : { leaseIdFactory: () => `lease-${receiptUpdate}` }),
@@ -204,6 +237,11 @@ export const createSurface = (useDefaultIdFactories = false) => {
   });
   return {
     client,
+    ledger,
+    setVerified: (v: boolean) => (verified = v),
+    setAllow: (v: boolean) => (allow = v),
+    setEpoch: (v: number) => (epoch = v),
+    setCleanupFailure: (v: boolean) => (failCleanup = v),
     fetchedRecordIndexes,
     records,
     receiptStore,
@@ -228,9 +266,12 @@ export const createSurface = (useDefaultIdFactories = false) => {
   };
 };
 
-export const upload = (surface: ReturnType<typeof createSurface>) =>
+export const upload = (
+  surface: ReturnType<typeof createSurface>,
+  attachmentId = "attachment-1",
+) =>
   surface.client.upload({
-    attachmentId: "attachment-1",
+    attachmentId,
     body: new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(Uint8Array.of(1, 2, 3));
@@ -246,7 +287,15 @@ export const upload = (surface: ReturnType<typeof createSurface>) =>
     senderDeviceId: "alice-phone",
   });
 
+export const binding = {
+  sourceVersion: "v1",
+  sourceSha256: new Bun.CryptoHasher("sha256")
+    .update(Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9))
+    .digest("hex"),
+};
 export const resumableMetadata = {
+  ...binding,
+  source: (offset: number) => resumableSource(offset),
   attachmentId: "attachment-1",
   byteLength: 9,
   contentType: "application/octet-stream",

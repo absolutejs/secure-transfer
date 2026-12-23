@@ -10,6 +10,9 @@ export const manifest = defineManifest<{
   discovery: {
     audiences: ["app-developers", "security-teams", "agent-hosts"],
     intents: [
+      "authorize transfer access against current device enrollment and conversation membership",
+      "commit protected replacements and revocation in one PostgreSQL transaction",
+      "recover completed uploads without replaying the source",
       "encrypt a large attachment before untrusted object storage",
       "stream authenticated records into an atomic destination",
       "send a private attachment descriptor through secure messaging",

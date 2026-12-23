@@ -19,6 +19,7 @@ import {
   type SecureTransferStore,
 } from "../src";
 import {
+  binding,
   createSurface,
   resumableMetadata,
   resumableSource,
@@ -167,7 +168,7 @@ describe("secure transfer client", () => {
       descriptor,
       revokerDeviceId: "alice-phone",
     });
-    const recipient = createSurface();
+    const recipient = createSurface(false, sender.ledger);
     await expect(
       recipient.client.applyRevocation({ descriptor, revocation }),
     ).resolves.toBe("created");
@@ -215,7 +216,6 @@ describe("secure transfer client", () => {
       decodeSecureTransferReplacement(extended, 4_096, 2_048),
     ).toThrow("unknown fields");
 
-    let persisted: string | undefined;
     const activated = await surface.client.activateReplacement({
       authenticatedContext: {
         conversationId: "conversation-1",
@@ -223,15 +223,14 @@ describe("secure transfer client", () => {
         securityEpoch: 2,
         senderId: "alice-phone",
       },
-      persistReplacement: async (descriptor) => {
-        expect(surface.revocations.size).toBe(0);
-        persisted = descriptor.transferId;
-      },
       previousDescriptor,
       removeSupersededCiphertext: true,
       replacement: decoded,
     });
-    expect(persisted).toBe("transfer-2");
+    expect(
+      (await surface.client.recoverAttachment("conversation-1", "attachment-1"))
+        .descriptor.transferId,
+    ).toBe("transfer-2");
     expect(activated).toEqual({
       ciphertextRemoved: true,
       revocation: "created",
@@ -244,6 +243,7 @@ describe("secure transfer client", () => {
   test("rejects replacement activation outside its authenticated MLS epoch", async () => {
     const surface = createSurface();
     const previousDescriptor = await upload(surface);
+    surface.setEpoch(3);
     const replacement = await surface.client.prepareReplacement({
       previousDescriptor,
       reason: "device-recovery",
@@ -257,7 +257,7 @@ describe("secure transfer client", () => {
       },
       securityEpoch: 3,
     });
-    let persisted = false;
+
     await expect(
       surface.client.activateReplacement({
         authenticatedContext: {
@@ -266,14 +266,11 @@ describe("secure transfer client", () => {
           securityEpoch: 4,
           senderId: "alice-phone",
         },
-        persistReplacement: async () => {
-          persisted = true;
-        },
         previousDescriptor,
         replacement,
       }),
     ).rejects.toThrow("MLS epoch");
-    expect(persisted).toBe(false);
+
     expect(surface.revocations.size).toBe(0);
   });
 
@@ -310,7 +307,7 @@ describe("secure transfer client", () => {
       }),
     ).rejects.toThrow("ended before");
     expect(surface.records.size).toBe(0);
-    expect(surface.removed).toEqual(["transfer-1"]);
+    expect(surface.removed).toEqual([]);
   });
 
   test("strictly round-trips descriptors and rejects extension smuggling", async () => {
@@ -381,6 +378,7 @@ describe("secure transfer client", () => {
     surface.setFailReceiptUpdate(2);
     await expect(
       surface.client.resumeUpload({
+        ...binding,
         receiptId: "receipt-1",
         source: resumableSource,
       }),
@@ -389,11 +387,12 @@ describe("secure transfer client", () => {
 
     surface.setFailReceiptUpdate(undefined);
     const descriptor = await surface.client.resumeUpload({
+      ...binding,
       receiptId: "receipt-1",
       source: resumableSource,
     });
     expect(descriptor.recordCount).toBe(3);
-    expect(surface.receipts.has("receipt-1")).toBe(false);
+    expect(surface.receipts.has("receipt-1")).toBe(true);
     expect(surface.records.size).toBe(3);
   });
 
@@ -403,6 +402,7 @@ describe("secure transfer client", () => {
     surface.setFailPutRecordIndex(0);
     await expect(
       surface.client.resumeUpload({
+        ...binding,
         receiptId: "receipt-1",
         source: resumableSource,
       }),
@@ -410,6 +410,7 @@ describe("secure transfer client", () => {
     surface.setFailPutRecordIndex(undefined);
     await expect(
       surface.client.resumeUpload({
+        ...binding,
         receiptId: "receipt-1",
         source: resumableSource,
       }),
@@ -430,6 +431,7 @@ describe("secure transfer client", () => {
     ).toMatchObject({ status: "acquired" });
     await expect(
       surface.client.resumeUpload({
+        ...binding,
         receiptId: "receipt-1",
         source: resumableSource,
       }),
@@ -440,7 +442,10 @@ describe("secure transfer client", () => {
     const surface = createSurface(true);
     const descriptor = await upload(surface);
     expect(descriptor.transferId).toMatch(/^[0-9a-f-]{36}$/u);
-    const handle = await surface.client.beginResumableUpload(resumableMetadata);
+    const handle = await surface.client.beginResumableUpload({
+      ...resumableMetadata,
+      attachmentId: "attachment-2",
+    });
     expect(handle.receiptId).toMatch(/^[0-9a-f-]{36}$/u);
   });
 });

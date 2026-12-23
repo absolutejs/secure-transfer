@@ -361,6 +361,10 @@ export const encodeSecureTransferUploadReceipt = (
       contract: receipt.contract,
       descriptor: base64url(encodeSecureTransferDescriptor(receipt.descriptor)),
       nextRecordIndex: receipt.nextRecordIndex,
+      scope: receipt.scope,
+      sourceVersion: receipt.sourceVersion,
+      sourceSha256: receipt.sourceSha256,
+      receiptId: receipt.receiptId,
       phase: receipt.phase,
     }),
   );
@@ -387,12 +391,32 @@ export const decodeSecureTransferUploadReceipt = (
   }
   if (
     !isRecord(value) ||
-    !exactKeys(value, ["contract", "descriptor", "nextRecordIndex", "phase"]) ||
+    !exactKeys(value, [
+      "contract",
+      "descriptor",
+      "nextRecordIndex",
+      "phase",
+      "scope",
+      "sourceVersion",
+      "sourceSha256",
+      "receiptId",
+    ]) ||
     value.contract !== SECURE_TRANSFER_UPLOAD_RECEIPT_CONTRACT ||
     typeof value.descriptor !== "string" ||
     !Number.isSafeInteger(value.nextRecordIndex) ||
     Number(value.nextRecordIndex) < 0 ||
-    (value.phase !== "ready" && value.phase !== "sealing")
+    typeof value.scope !== "string" ||
+    !value.scope ||
+    typeof value.receiptId !== "string" ||
+    !value.receiptId ||
+    typeof value.sourceVersion !== "string" ||
+    !value.sourceVersion.trim() ||
+    value.sourceVersion.length > 512 ||
+    typeof value.sourceSha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(value.sourceSha256) ||
+    (value.phase !== "ready" &&
+      value.phase !== "sealing" &&
+      value.phase !== "completed")
   )
     throw new SecureTransferProtocolError(
       "Upload receipt shape is invalid or contains unknown fields.",
@@ -401,7 +425,11 @@ export const decodeSecureTransferUploadReceipt = (
     fromBase64url(value.descriptor),
     maximumDescriptorBytes,
   );
-  if (Number(value.nextRecordIndex) >= descriptor.recordCount)
+  if (
+    value.phase === "completed"
+      ? Number(value.nextRecordIndex) !== descriptor.recordCount
+      : Number(value.nextRecordIndex) >= descriptor.recordCount
+  )
     throw new SecureTransferProtocolError(
       "Upload receipt record position is outside the transfer.",
     );
@@ -410,5 +438,9 @@ export const decodeSecureTransferUploadReceipt = (
     descriptor,
     nextRecordIndex: Number(value.nextRecordIndex),
     phase: value.phase,
+    scope: value.scope,
+    sourceVersion: value.sourceVersion,
+    sourceSha256: value.sourceSha256,
+    receiptId: value.receiptId,
   });
 };

@@ -123,7 +123,7 @@ describe("secure transfer health", () => {
   test("expired and revoked attachments don't count against downloads", async () => {
     const surface = createSurface();
     const descriptor = await upload(surface);
-    const revoked = await upload(surface);
+    const revoked = await upload(surface, "attachment-2");
     await surface.client.revoke({
       descriptor: revoked,
       revokerDeviceId: "alice-phone",

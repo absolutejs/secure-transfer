@@ -5,6 +5,30 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"summary": "Enforce live attachment access, atomic replacement and verified source recovery.",
+					"migration": {
+						"instruction": "Apply the attachment migration and review legacy descriptors offline. Restart old unfinished uploads. Supply verified access, revocation storage and immutable sources.",
+						"manual": true
+					},
+					"symbols": [
+						"SecureTransferClient",
+						"SecureTransferClientOptions",
+						"SecureTransferResumableOptions",
+						"SecureTransferUploadReceipt",
+						"SECURE_TRANSFER_UPLOAD_RECEIPT_CONTRACT",
+						"createSecureTransferClient",
+						"decodeSecureTransferUploadReceipt",
+						"encodeSecureTransferUploadReceipt"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.4.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Failures are classified by what the store said: refused Postgres credentials (28P01, 28000), Redis error words (NOAUTH, WRONGPASS, NOPERM, READONLY, OOM, LOADING, BUSY), S3 error names and $metadata status (InvalidAccessKeyId, SignatureDoesNotMatch, AccessDenied, NoSuchBucket, SlowDown), filesystem codes (ENOSPC, EACCES, EROFS, EMFILE) and reasons inside an AggregateError; before, most read as plain errors and a 403 AccessDenied as refused credentials",
 					"symbols": [

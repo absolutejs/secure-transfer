@@ -1,7 +1,7 @@
 export const SECURE_TRANSFER_CONTRACT = 1 as const;
 export const SECURE_TRANSFER_REPLACEMENT_CONTRACT = 1 as const;
 export const SECURE_TRANSFER_REVOCATION_CONTRACT = 1 as const;
-export const SECURE_TRANSFER_UPLOAD_RECEIPT_CONTRACT = 1 as const;
+export const SECURE_TRANSFER_UPLOAD_RECEIPT_CONTRACT = 2 as const;
 
 export type SecureTransferRecordContext = {
   readonly attachmentId: string;
@@ -107,12 +107,13 @@ export type SecureTransferPolicy = {
 };
 
 export type SecureTransferClientOptions = {
+  readonly access: import("./ledger").TransferAccess;
   readonly cryptoProvider: SecureTransferCryptoProvider;
   readonly now?: () => number;
   readonly policy: SecureTransferPolicy;
   readonly store: SecureTransferStore;
   /** Trusted policy state. Downloads fail closed when this store is unavailable. */
-  readonly revocations?: SecureTransferRevocationStore;
+  readonly revocations: SecureTransferRevocationStore;
   readonly transferIdFactory?: () => string;
   readonly resumable?: SecureTransferResumableOptions;
 };
@@ -221,7 +222,11 @@ export type SecureTransferUploadReceipt = {
   readonly descriptor: SecureTransferDescriptor;
   readonly nextRecordIndex: number;
   /** `sealing` means encryption began but durable record creation is unconfirmed. */
-  readonly phase: "ready" | "sealing";
+  readonly phase: "ready" | "sealing" | "completed";
+  readonly scope: string;
+  readonly sourceVersion: string;
+  readonly sourceSha256: string;
+  readonly receiptId: string;
 };
 
 export type SecureTransferReceiptProtector = {
@@ -303,6 +308,18 @@ export type SecureTransferProtectedReceiptLifecycleStore =
   };
 
 export type SecureTransferResumableOptions = {
+  readonly createSha256: () => {
+    update(bytes: Uint8Array): unknown;
+    digest(encoding: "hex"): string;
+  };
+  readonly verifySource: (
+    binding: import("./ledger").TransferSourceBinding &
+      import("./ledger").TransferActor & {
+        conversationId: string;
+        attachmentId: string;
+        byteLength: number;
+      },
+  ) => Promise<boolean>;
   readonly leaseDurationMs: number;
   readonly leaseIdFactory?: () => string;
   readonly protector: SecureTransferReceiptProtector;
@@ -338,12 +355,19 @@ export type SecureTransferRangeSink = {
 };
 
 export type SecureTransferClient = {
+  readonly adoptDescriptor: (
+    descriptor: SecureTransferDescriptor,
+    evidence: string,
+  ) => Promise<"created" | "exists">;
+  readonly recoverAttachment: (
+    conversationId: string,
+    attachmentId: string,
+  ) => Promise<{ descriptor: SecureTransferDescriptor; revision: number }>;
+  readonly drainCleanup: (
+    limit?: number,
+  ) => Promise<{ examined: number; removed: number; pending: number }>;
   readonly activateReplacement: (input: {
     readonly authenticatedContext: SecureTransferReplacementAuthenticatedContext;
-    /** Must durably and idempotently protect the new bearer descriptor. */
-    readonly persistReplacement: (
-      descriptor: SecureTransferDescriptor,
-    ) => Promise<void>;
     readonly previousDescriptor: SecureTransferDescriptor;
     /** Sender-side cleanup only; recipients normally leave this false. */
     readonly removeSupersededCiphertext?: boolean;
@@ -358,7 +382,10 @@ export type SecureTransferClient = {
     readonly revocation: SecureTransferRevocation;
   }) => Promise<"created" | "exists">;
   readonly beginResumableUpload: (
-    input: SecureTransferUploadMetadata,
+    input: SecureTransferUploadMetadata &
+      import("./ledger").TransferSourceBinding & {
+        source: SecureTransferResumeSource;
+      },
   ) => Promise<{ readonly receiptId: string }>;
   readonly download: (
     descriptor: SecureTransferDescriptor,
@@ -384,10 +411,12 @@ export type SecureTransferClient = {
     readonly ciphertextRemoved: boolean;
     readonly revocation: SecureTransferRevocation;
   }>;
-  readonly resumeUpload: (input: {
-    readonly receiptId: string;
-    readonly source: SecureTransferResumeSource;
-  }) => Promise<SecureTransferDescriptor>;
+  readonly resumeUpload: (
+    input: import("./ledger").TransferSourceBinding & {
+      readonly receiptId: string;
+      readonly source: SecureTransferResumeSource;
+    },
+  ) => Promise<SecureTransferDescriptor>;
   readonly upload: (
     input: SecureTransferUploadInput,
   ) => Promise<SecureTransferDescriptor>;
