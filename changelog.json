@@ -5,12 +5,22 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Ship offline secure-transfer diagnostics through the ./diagnostics export for Doctor 0.147.0 and later."
+				}
+			],
+			"date": "2026-12-29",
+			"version": "0.5.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "breaking",
-					"summary": "Reserve tenant and user capacity and fence abandoned writes and concurrent cleanup.",
 					"migration": {
 						"instruction": "Stop old workers, review the complete inventory, initialize transfer capacity and supply verified writer recovery.",
 						"manual": true
 					},
+					"summary": "Reserve tenant and user capacity and fence abandoned writes and concurrent cleanup.",
 					"symbols": [
 						"SecureTransferClient",
 						"TransferAccess",
@@ -28,11 +38,11 @@
 			"changes": [
 				{
 					"kind": "breaking",
-					"summary": "Enforce live attachment access, atomic replacement and verified source recovery.",
 					"migration": {
 						"instruction": "Apply the attachment migration and review legacy descriptors offline. Restart old unfinished uploads. Supply verified access, revocation storage and immutable sources.",
 						"manual": true
 					},
+					"summary": "Enforce live attachment access, atomic replacement and verified source recovery.",
 					"symbols": [
 						"SecureTransferClient",
 						"SecureTransferClientOptions",

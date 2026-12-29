@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/secure-transfer",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Provider-neutral encrypted, record-oriented large-object transfer for AbsoluteJS.",
   "type": "module",
   "license": "BUSL-1.1",
@@ -32,7 +32,8 @@
       "import": "./dist/manifest.js",
       "default": "./dist/manifest.js"
     },
-    "./manifest.json": "./dist/manifest.json"
+    "./manifest.json": "./dist/manifest.json",
+    "./diagnostics": "./diagnostics.mjs"
   },
   "files": [
     "CHANGELOG.md",
@@ -40,7 +41,8 @@
     "README.md",
     "SECURITY.md",
     "changelog.json",
-    "dist"
+    "dist",
+    "diagnostics.mjs"
   ],
   "publishConfig": {
     "access": "public"
@@ -68,7 +70,9 @@
     "typescript": "^5.9.0"
   },
   "absolutejs": {
-    "manifestContract": 2
+    "manifestContract": 2,
+    "doctorContract": 1,
+    "doctorHostChecks": true
   },
   "peerDependencies": {
     "@absolutejs/health": ">=0.6.0 <0.8.0"
